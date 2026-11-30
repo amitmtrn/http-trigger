@@ -45,6 +45,7 @@ const router_1 = require("./router");
 const headers_1 = require("./headers");
 const static_1 = require("./static");
 const errors_1 = require("./errors");
+const run_1 = require("./run");
 var errors_2 = require("./errors");
 Object.defineProperty(exports, "HttpError", { enumerable: true, get: function () { return errors_2.HttpError; } });
 var body_1 = require("./body");
@@ -65,6 +66,10 @@ class HttpTrigger {
     apiPrefix;
     handlers;
     notFoundFlow;
+    runId;
+    runIdHeader;
+    exposeRunId;
+    scopeRunContext;
     server;
     constructor(flows, unsafe, third, legacyStaticPath, legacySecurity) {
         this.flows = flows;
@@ -78,6 +83,10 @@ class HttpTrigger {
         this.apiPrefix = (options.apiPrefix ?? '/api').replace(/\/$/, '');
         this.handlers = options.handlers || [];
         this.notFoundFlow = options.notFoundFlow || 'not-found';
+        this.runId = typeof options.runId === 'function' ? options.runId : undefined;
+        this.runIdHeader = typeof options.runIdHeader === 'string' && options.runIdHeader ? options.runIdHeader : undefined;
+        this.exposeRunId = options.exposeRunId === true;
+        this.scopeRunContext = options.scopeRunContext === true;
     }
     register(method, routePath, flowName) {
         const full = `${this.apiPrefix}/${routePath.replace(/^\/+/, '')}`;
@@ -144,9 +153,30 @@ class HttpTrigger {
     }
     async runFlow(flowName, params, url, req, res) {
         const query = Object.fromEntries(url.searchParams);
+        const runId = (0, run_1.resolveRunId)(req, { runId: this.runId, runIdHeader: this.runIdHeader }, (err) => log('runId option threw, using a generated id', err));
+        const signal = (0, run_1.disconnectSignal)(res);
+        if (this.exposeRunId && !res.headersSent) {
+            try {
+                res.setHeader('X-Run-Id', runId);
+            }
+            catch (err) {
+                log('run id is not a valid header value, X-Run-Id not sent', err);
+            }
+        }
+        const scope = this.scopeRunContext ? { ...this.unsafe, req, res, signal, runId } : { ...this.unsafe, req, res };
         const result = await this.flows
-            .execute(flowName, { params, query, headers: req.headers }, { ...this.unsafe, req, res })
-            .catch((err) => this.resultFromError(err));
+            .execute(flowName, { params, query, headers: req.headers }, scope, { signal, runId })
+            .catch((err) => {
+            if (signal.aborted) {
+                log(`${flowName} [${runId}] stopped: client disconnected`, err);
+                return undefined;
+            }
+            return this.resultFromError(err);
+        });
+        if (signal.aborted || res.destroyed) {
+            log(`${flowName} [${runId}] client disconnected, no response written`);
+            return;
+        }
         this.send(res, result || {});
     }
     resultFromError(err) {
