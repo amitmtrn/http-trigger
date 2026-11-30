@@ -1,6 +1,6 @@
 {
   "name": "@codeinkit/http-trigger",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Turn HTTP requests into @codeinkit/flows executions: routes declared as `triggers` in flow files, CORS, security headers, static/SPA serving, body parsing.",
   "main": "dist/index.js",
   "scripts": {
