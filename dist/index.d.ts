@@ -3,8 +3,12 @@ import { CorsOptions, SecurityHeaders } from './headers';
 export { HttpError } from './errors';
 export { handleJson, handleUrlEncodedExtended, readBody } from './body';
 export type { CorsOptions, SecurityHeaders } from './headers';
-interface FlowsLike {
-    execute(flowName: string, input: unknown, unsafe?: unknown): Promise<unknown>;
+export interface FlowExecuteOptions {
+    signal: AbortSignal;
+    runId: string;
+}
+export interface FlowsLike {
+    execute(flowName: string, input: unknown, unsafe?: unknown, options?: FlowExecuteOptions): Promise<unknown>;
 }
 export type RequestHandler = (req: http.IncomingMessage, res: http.ServerResponse) => boolean | Promise<boolean>;
 export interface HttpTriggerOptions {
@@ -14,6 +18,10 @@ export interface HttpTriggerOptions {
     apiPrefix?: string;
     handlers?: RequestHandler[];
     notFoundFlow?: string;
+    runId?: (req: http.IncomingMessage) => string | undefined;
+    runIdHeader?: string;
+    exposeRunId?: boolean;
+    scopeRunContext?: boolean;
 }
 export interface HttpTriggerDeclaration {
     type: 'http';
@@ -37,6 +45,10 @@ export declare class HttpTrigger {
     private readonly apiPrefix;
     private readonly handlers;
     private readonly notFoundFlow;
+    private readonly runId?;
+    private readonly runIdHeader?;
+    private readonly exposeRunId;
+    private readonly scopeRunContext;
     private server?;
     constructor(flows: FlowsLike, unsafe: Record<string, unknown>, options?: HttpTriggerOptions);
     constructor(flows: FlowsLike, unsafe: Record<string, unknown>, cors?: CorsOptions, staticPath?: string, securityHeaders?: boolean | SecurityHeaders);

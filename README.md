@@ -38,6 +38,7 @@ http.listen(3000);
 | `data` | `{ params, query, headers }` — `params` from `:segments`, `query` from the query string |
 | `unsafe` | `{ ...unsafe, req, res }` — a fresh copy per request; writing into it never leaks to other requests |
 | return | `{ status?, response?, headers?, redirect?, httpSent? }` |
+| `ctx` | with `@codeinkit/flows` 4: `ctx.signal` (aborts when the client disconnects) and `ctx.runId` — see [Cancellation and run ids](#cancellation-and-run-ids) |
 
 `response` is JSON-encoded. `{ type: 'Buffer', data }` (a serialised Buffer) is sent raw.
 `redirect` sends a 302. `httpSent: true` means the flow wrote the response itself.
@@ -61,6 +62,70 @@ Any other thrown error is a `500` with the body `"Internal server error"`.
 | `apiPrefix` | `/api` | prefix every route is registered under |
 | `handlers` | `[]` | `(req, res) => boolean \| Promise<boolean>`, tried in order before anything else; `true` = handled |
 | `notFoundFlow` | `not-found` | flow executed for an unknown API route |
+| `runId` | – | `(req) => string`, a custom run id per request; an empty result or a throw falls through to the next source |
+| `runIdHeader` | – (off) | request header to take the run id from, e.g. `'x-flow-trace'`; used only when the value is valid (see below) |
+| `exposeRunId` | `false` | send the run id back as the `X-Run-Id` response header |
+| `scopeRunContext` | `false` | also put `signal` and `runId` on the per-request `unsafe` object (for flows < 4) |
+
+## Cancellation and run ids
+
+Every request gets an `AbortSignal` and a run id, passed to the engine as the 4th argument:
+`flows.execute(flowName, { params, query, headers }, { ...unsafe, req, res }, { signal, runId })`.
+With `@codeinkit/flows` 4 they reach every action as `ctx.signal` and `ctx.runId`, and the
+run id is part of every hook payload.
+
+```ts
+async function streamEvents(data: unknown, unsafe: { res: ServerResponse }, ctx: ActionContext) {
+  unsafe.res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  for await (const event of events({ signal: ctx.signal })) {   // stops when the client leaves
+    unsafe.res.write(`data: ${JSON.stringify(event)}\n\n`);
+  }
+  if (!ctx.signal.aborted) unsafe.res.end();
+  return { httpSent: true };
+}
+```
+
+**The signal** aborts when the response closes before it was completely written, which means
+the client went away. A response that finished normally never aborts it. The reason is an
+`Error` with `name === 'AbortError'` and `code === 'ABORT_ERR'`, so it can be handed straight
+to `fetch`, database drivers and timers that accept a signal.
+
+- The engine checks the signal before every action: after a disconnect the remaining actions
+  do not run and `execute` rejects with the reason. It cannot interrupt an action that is
+  already running; a long action should watch `ctx.signal` itself.
+- After a disconnect the trigger writes nothing to the response, whatever the flow returned
+  or threw, and logs the outcome under `DEBUG=http-trigger` instead of treating it as an error.
+- An `AbortError` thrown by a flow while the client is still connected (its own timeout, an
+  upstream abort) is not special: it is a `500` like any other error.
+- The signal covers flow executions only; `handlers` and static files are not affected.
+
+**The run id** is, in order: the `runId` option's result when it is a non-empty string; the
+`runIdHeader` request header when that option is set and the value is 1–128 characters of
+`A-Z a-z 0-9 . _ : -`; otherwise `crypto.randomUUID()`. A missing, repeated, too long or
+otherwise invalid header value is ignored, since it ends up in logs. The `runId` function is
+trusted and its result is not validated; with `exposeRunId`, a result that is not a legal
+header value is simply not sent.
+
+```ts
+new HttpTrigger(flows, unsafe, { runIdHeader: 'x-flow-trace', exposeRunId: true });
+flows.hook(SupportedHooks.EXCEPTION, ({ runId, flowName, error }) => logger.error({ runId, flowName, error }));
+```
+
+A browser on another origin can read `X-Run-Id` only if your CORS setup lists it in
+`Access-Control-Expose-Headers`, and can send a custom trace header only if it is in
+`cors.allowedHeaders`.
+
+### Compatibility
+
+- `data` is still `{ params, query, headers }` and `unsafe` is still `{ ...unsafe, req, res }`.
+  Nothing is added to either by default.
+- Engines whose `execute` takes three arguments (`@codeinkit/flows` < 4, or your own object)
+  ignore the 4th one and keep working unchanged; they get no `ctx.signal` / `ctx.runId`.
+- For those engines, `scopeRunContext: true` adds `unsafe.signal` and `unsafe.runId`. It is
+  opt-in because `@codeinkit/flows` 4 rejects an execution whose scope has a key that is also
+  a port: an app with a port named `signal` or `runId` would break. With flows 4, use `ctx`.
+- A legacy engine cannot stop a flow between actions. The flow runs to its end unless an
+  action checks `unsafe.signal`; its result is then dropped, not written to a closed socket.
 
 ## Body parsing
 
